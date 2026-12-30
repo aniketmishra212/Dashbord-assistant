@@ -1,0 +1,190 @@
+# Render Blueprint for DataVision AI (Cloud Deployment Ready)
+#
+# IMPORTANT:
+# 1. API and Worker MUST share private S3-compatible object storage (Cloudflare R2 / AWS S3).
+#    Do NOT use separate Render persistent disks between API and Worker.
+# 2. Provision the non-owner runtime DB role `datavision_app` (NOBYPASSRLS) using
+#    `deploy/postgres/setup_app_role.sql` and bind it to DATABASE_URL.
+#    Keep DATABASE_MIGRATION_URL bound to the owner role strictly for migrations.
+# 3. Never commit secrets here; set all `sync: false` env vars in the Render Dashboard.
+# 4. `datavision-redis` uses `ipAllowList: []` so it is reachable ONLY over Render's
+#    private network (no public internet access). If using external Redis, use `rediss://` (TLS).
+
+services:
+  - type: keyvalue
+    name: datavision-redis
+    plan: 256mb
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+  - type: web
+    name: datavision-api
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health/ready
+    preDeployCommand: alembic upgrade head
+    dockerCommand: uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: DATABASE_URL
+        sync: false  # MUST use non-owner `datavision_app` (NOBYPASSRLS), NOT datavision_owner!
+      - key: DATABASE_MIGRATION_URL
+        fromDatabase:
+          name: datavision-pg
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: datavision-redis
+          property: connectionString
+      - key: RATE_LIMIT_BACKEND
+        value: redis
+      - key: RATE_LIMIT_FAIL_CLOSED
+        value: "true"
+      - key: TRUSTED_PROXY_CIDRS
+        value: "10.0.0.0/8,172.16.0.0/12"
+      - key: TRUSTED_HOSTS
+        sync: false  # e.g. datavision-api.onrender.com,api.yourdomain.com
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_ENDPOINT_URL
+        sync: false  # R2: https://<account_id>.r2.cloudflarestorage.com | AWS S3: leave empty
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_PREFIX
+        value: datavision
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "100"
+      - key: ALLOW_PRIVATE_CONNECTOR_HOSTS
+        value: "false"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false  # Fernet 32-byte urlsafe base64 key — MUST match datavision-worker!
+      - key: EMAIL_BACKEND
+        value: smtp
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false
+      - key: SMTP_USE_TLS
+        value: "true"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: CORS_ORIGINS
+        sync: false  # Exact https:// frontend origin(s), comma-separated
+      - key: FRONTEND_URL
+        sync: false  # e.g. https://app.yourdomain.com
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: worker
+    name: datavision-worker
+    runtime: docker
+    plan: 1c-2g  # 2 GB RAM recommended (measured 1M-row peak RSS: 868.5 MB)
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    dockerCommand: python -m app.worker.runner
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: DB_POOL_SIZE
+        value: "4"
+      - key: DB_MAX_OVERFLOW
+        value: "4"
+      - key: DATABASE_URL
+        sync: false  # MUST use non-owner `datavision_app` (NOBYPASSRLS)!
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_PREFIX
+        value: datavision
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "100"
+      - key: ANALYSIS_TIMEOUT_SECONDS
+        value: "120"
+      - key: WORKER_STALE_JOB_SECONDS
+        value: "180"
+      - key: ALLOW_PRIVATE_CONNECTOR_HOSTS
+        value: "false"
+      - key: ENCRYPTION_KEY
+        sync: false  # MUST match datavision-api!
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: SENTRY_DSN
+        sync: false
+      - key: WORKER_ID
+        value: render-worker-1
+
+  - type: web
+    name: datavision-web
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: ./frontend/dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false  # e.g. https://datavision-api.onrender.com/api/v1
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: geolocation=(), camera=(), microphone=()
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=63072000; includeSubDomains; preload
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
+databases:
+  - name: datavision-pg
+    databaseName: datavision
+    user: datavision_owner
+    plan: 0.5c-1g  # 0.5 CPU, 1 GB RAM (formerly basic-1gb); verify exact plan ID in Render Blueprint UI/CLI before sync

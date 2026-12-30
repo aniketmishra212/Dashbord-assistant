@@ -1,0 +1,133 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: datavision-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-datavision}
+      POSTGRES_USER: ${POSTGRES_USER:-datavision_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datavision_owner_dev_pw}
+      APP_DB_USER: ${APP_DB_USER:-datavision_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-datavision_app_dev_pw}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-datavision_owner} -d ${POSTGRES_DB:-datavision}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: datavision-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: datavision-backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-datavision_app}:${APP_DB_PASSWORD:-datavision_app_dev_pw}@postgres:5432/${POSTGRES_DB:-datavision}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-datavision_owner}:${POSTGRES_PASSWORD:-datavision_owner_dev_pw}@postgres:5432/${POSTGRES_DB:-datavision}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      REDIS_URL: redis://redis:6379/0
+      RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
+      RATE_LIMIT_FAIL_CLOSED: ${RATE_LIMIT_FAIL_CLOSED:-true}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-localhost,127.0.0.1,backend,testserver}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1/32}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      STORAGE_DIR: /data/storage
+      TEMP_DIR: /data/tmp
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080,http://127.0.0.1:8080}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_only_replace_with_32_byte_random_secret_key_for_prod}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+    ports:
+      # Bound strictly to loopback in local dev; remove completely in prod via docker-compose.prod.yml
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - appdata:/data
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: datavision-worker
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-datavision_app}:${APP_DB_PASSWORD:-datavision_app_dev_pw}@postgres:5432/${POSTGRES_DB:-datavision}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-datavision_owner}:${POSTGRES_PASSWORD:-datavision_owner_dev_pw}@postgres:5432/${POSTGRES_DB:-datavision}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-4}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      STORAGE_DIR: /data/storage
+      TEMP_DIR: /data/tmp
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_only_replace_with_32_byte_random_secret_key_for_prod}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      WORKER_ID: worker-1
+      ANALYSIS_TIMEOUT_SECONDS: ${ANALYSIS_TIMEOUT_SECONDS:-120}
+      WORKER_STALE_JOB_SECONDS: ${WORKER_STALE_JOB_SECONDS:-180}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    volumes:
+      - appdata:/data
+    command: ["python", "-m", "app.worker.runner"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker.healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: datavision-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:
+  appdata:

@@ -1,0 +1,85 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-surface: #f8fafc;
+  --bg-elevated: #ffffff;
+  --bg-muted: #f1f5f9;
+  --border-line: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04), 0 1px 3px 0 rgba(15, 23, 42, 0.03);
+}
+
+.dark {
+  --bg-surface: #0b0f14;
+  --bg-elevated: #111821;
+  --bg-muted: #17202b;
+  --border-line: #233040;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8b9bb0;
+  --shadow-card: 0 1px 3px 0 rgba(0, 0, 0, 0.25);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+@layer components {
+  .dv-card {
+    @apply bg-surface-elevated border border-line rounded-xl transition-colors duration-150;
+    box-shadow: var(--shadow-card);
+  }
+
+  .dv-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .dv-btn-primary {
+    @apply dv-btn bg-brand-600 text-white hover:bg-brand-500 active:scale-[0.99];
+  }
+
+  .dv-btn-secondary {
+    @apply dv-btn bg-surface-muted text-ink border border-line hover:border-slate-400/50 hover:bg-surface-elevated;
+  }
+
+  .dv-btn-danger {
+    @apply dv-btn bg-rose-600/90 text-white hover:bg-rose-500;
+  }
+
+  .dv-btn-ghost {
+    @apply dv-btn text-ink-secondary hover:bg-surface-muted hover:text-ink;
+  }
+
+  .dv-input {
+    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 transition-colors;
+  }
+
+  .dv-badge {
+    @apply inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium border border-line bg-surface-muted text-ink-secondary;
+  }
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
