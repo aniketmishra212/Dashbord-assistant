@@ -55,7 +55,7 @@ except Exception:
     pass
 
 from app.core.config import get_settings
-from app.core.security import sanitize_filename
+from app.core.security import is_highly_sensitive_column_name, sanitize_filename
 from app.schemas.common import FilterCondition, QuerySpec
 from app.services.ai_engine import analyze_dataset_semantics, generate_grounded_insights
 from app.services.exports import (
@@ -419,11 +419,12 @@ parquet_path = Path(ds["parquet_path"])
 profile = ds["profile"]
 cols = profile["columns"]
 domain_info = ds["domain_info"]
-blocked_cols = {c["column_name"] for c in cols if c.get("is_highly_sensitive")}
+always_blocked_cols = {c["column_name"] for c in cols if is_highly_sensitive_column_name(c["column_name"])}
+blocked_cols = set(always_blocked_cols)
 safe_cols = [c for c in cols if c["column_name"] not in blocked_cols]
 hide_sensitive = st.sidebar.checkbox("Hide sensitive/PII columns", value=True)
 if hide_sensitive:
-    blocked_cols = {c["column_name"] for c in cols if c.get("is_sensitive") or c.get("is_highly_sensitive")}
+    blocked_cols = always_blocked_cols | {c["column_name"] for c in cols if c.get("is_sensitive")}
     safe_cols = [c for c in cols if c["column_name"] not in blocked_cols]
 
 # Sidebar Global Filters
@@ -458,6 +459,7 @@ with st.sidebar:
 
 # Header Bar
 domain_name = domain_info.get("category") or "Custom Dataset Dashboard"
+exec_summary = domain_info.get("executive_summary")
 quality_score = profile.get("quality_score")
 h_col1, h_col2 = st.columns([3, 1])
 with h_col1:
@@ -469,8 +471,8 @@ with h_col1:
         f'Quality Score: {quality_score if quality_score is not None else "—"}/100</span>',
         unsafe_allow_html=True,
     )
-    if domain_info.get("summary"):
-        st.caption(domain_info["summary"])
+    if exec_summary:
+        st.caption(exec_summary)
 with h_col2:
     time_grain = st.selectbox("Time Grain", ["month", "week", "day", "quarter", "year"], index=0)
 
@@ -504,7 +506,7 @@ with tab_dash:
     kpi_cols = st.columns(len(kpi_items))
     for idx, (label, val_str, delta) in enumerate(kpi_items):
         kpi_cols[idx].metric(label, val_str, f"{delta:+.1f}%" if isinstance(delta, (int, float)) else None)
-        kpi_summaries_for_pdf.append({"label": label, "value": val_str})
+        kpi_summaries_for_pdf.append({"title": label, "value": val_str, "delta_pct": delta})
 
     st.markdown("---")
     primary_metric = num_cols[0]["column_name"] if num_cols else None
@@ -528,7 +530,7 @@ with tab_dash:
             ts_res = _safe_query(parquet_path, ts_spec, active_filters, blocked_cols)
             chart_title = f"{_humanize(primary_metric) if primary_metric else 'Records'} Over Time ({time_grain})"
             _render_series_chart(ts_res, trend_type, chart_title)
-            widget_summaries_for_pdf.append({"title": chart_title, "type": trend_type.lower(), "points": len(ts_res.get("labels", []))})
+            widget_summaries_for_pdf.append({"title": chart_title, "labels": ts_res.get("labels", []), "values": ts_res.get("values", [])})
         elif primary_metric:
             hist_res = _safe_query(parquet_path, QuerySpec(mode="histogram", metric=primary_metric, bins=16), active_filters, blocked_cols)
             _render_series_chart(hist_res, "Bar", f"Distribution of {_humanize(primary_metric)}")
@@ -556,7 +558,7 @@ with tab_dash:
             agg_res = _safe_query(parquet_path, agg_spec, active_filters, blocked_cols)
             bar_title = f"{_humanize(primary_metric) if primary_metric else 'Records'} by {_humanize(chosen_dim)}"
             _render_series_chart(agg_res, cat_style, bar_title)
-            widget_summaries_for_pdf.append({"title": bar_title, "type": cat_style.lower(), "points": len(agg_res.get("labels", []))})
+            widget_summaries_for_pdf.append({"title": bar_title, "labels": agg_res.get("labels", []), "values": agg_res.get("values", [])})
         else:
             st.info("No categorical columns available for breakdown.")
 
@@ -639,7 +641,7 @@ with tab_insights:
     insights = ds.get("insights") or []
     visible_insights = [
         ins for ins in insights
-        if not (hide_sensitive and any(bc.lower() in (ins.get("title", "") + " " + ins.get("summary", "")).lower() for bc in blocked_cols))
+        if not (hide_sensitive and any(bc.lower() in (ins.get("title", "") + " " + ins.get("explanation", "")).lower() for bc in blocked_cols))
     ]
     if not visible_insights:
         st.info("No non-sensitive insights generated for this dataset.")
@@ -649,12 +651,12 @@ with tab_insights:
         for ins in visible_insights:
             sev = _html.escape(str(ins.get("severity", "info")).upper())
             safe_title = _html.escape(str(ins.get("title", "Insight")))
-            safe_summary = _html.escape(str(ins.get("summary", "")))
+            safe_explanation = _html.escape(str(ins.get("explanation", "")))
             st.markdown(
                 f"""<div class="dv-insight-card">
                     <strong>{safe_title}</strong>
                     <span class="dv-badge">{sev}</span><br/>
-                    <span style="color:#CBD5E1;font-size:0.93rem;">{safe_summary}</span>
+                    <span style="color:#CBD5E1;font-size:0.93rem;">{safe_explanation}</span>
                 </div>""",
                 unsafe_allow_html=True,
             )
@@ -699,20 +701,20 @@ with tab_quality:
     q1, q2, q3, q4 = st.columns(4)
     q1.metric("Quality Score", f"{profile.get('quality_score', '—')}/100")
     q2.metric("Rows", f"{profile.get('row_count', 0):,}")
-    q3.metric("Duplicate Rows", f"{profile.get('duplicate_rows', 0):,}")
-    q4.metric("Missing Cells", f"{profile.get('missing_cells', 0):,}")
+    q3.metric("Duplicate Rows", f"{profile.get('duplicate_row_count', 0):,}")
+    q4.metric("Missing Cells", f"{profile.get('missing_cell_count', 0):,}")
 
     col_rows = [
         {
             "Column": c["column_name"],
             "Semantic Type": c["semantic_type"],
-            "Raw Dtype": c["raw_dtype"],
+            "Raw Dtype": c.get("physical_dtype", "unknown"),
             "Null %": round((c.get("null_ratio") or 0) * 100, 2),
             "Distinct": c.get("distinct_count"),
             "Min": c.get("min_value"),
             "Max": c.get("max_value"),
             "Mean": c.get("mean_value"),
-            "Sensitive": "Yes" if (c.get("is_sensitive") or c.get("is_highly_sensitive")) else "No",
+            "Sensitive": "Yes" if (c.get("is_sensitive") or c["column_name"] in always_blocked_cols) else "No",
         }
         for c in cols
     ]
@@ -720,7 +722,7 @@ with tab_quality:
 
     st.subheader("Sample Rows (First 100)")
     preview = ds["preview_pd"].copy()
-    if hide_sensitive and blocked_cols:
+    if blocked_cols:
         preview = preview[[c for c in preview.columns if c not in blocked_cols]]
     st.dataframe(preview, use_container_width=True, hide_index=True)
 
@@ -730,7 +732,7 @@ with tab_quality:
 # -----------------------------------------------------------------------------
 with tab_export:
     st.subheader("Export Processed Data & Executive Report")
-    export_blocked = blocked_cols if hide_sensitive else set()
+    export_blocked = blocked_cols if hide_sensitive else always_blocked_cols
     stem = Path(ds["filename"]).stem
 
     ec1, ec2, ec3 = st.columns(3)
@@ -756,7 +758,7 @@ with tab_export:
         pdf_bytes = export_dashboard_to_pdf_bytes(
             dashboard_title=domain_name,
             dashboard_category=domain_name,
-            dashboard_description=domain_info.get("summary"),
+            dashboard_description=exec_summary,
             dataset_name=ds["filename"],
             row_count=ds["row_count"],
             quality_score=quality_score,
